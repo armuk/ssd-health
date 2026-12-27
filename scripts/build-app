@@ -1,0 +1,51 @@
+#!/bin/bash
+# Builds "dist/SSD Health.app".
+#   SIGN_IDENTITY   the certificate to sign with. "-", the default, signs for this Mac only.
+#   ARCHS           the processors to build for, such as "arm64 x86_64". This Mac's by default.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION="$(cat VERSION)"
+IDENTITY="${SIGN_IDENTITY:--}"
+APP="dist/SSD Health.app"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+# Each processor is built on its own and then joined into one file. Both builds can end up at the
+# same path, so each is copied away first.
+parts="$(mktemp -d)"
+trap 'rm -rf "$parts"' EXIT
+for arch in ${ARCHS:-$(uname -m)}; do
+    swift build -c release --product SSDHealth --arch "$arch"
+    cp "$(swift build -c release --product SSDHealth --arch "$arch" --show-bin-path)/SSDHealth" \
+        "$parts/$arch"
+done
+lipo -create "$parts"/* -output "$APP/Contents/MacOS/SSDHealth"
+
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>SSDHealth</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIdentifier</key><string>io.github.armuk.ssd-health</string>
+    <key>CFBundleName</key><string>SSD Health</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+</dict>
+</plist>
+PLIST
+plutil -lint "$APP/Contents/Info.plist"
+
+# Apple only notarizes apps that carry a secure timestamp, which needs a real certificate.
+timestamp=--timestamp
+[[ "$IDENTITY" == - ]] && timestamp=--timestamp=none
+codesign --force --options runtime "$timestamp" --sign "$IDENTITY" "$APP"
+codesign --verify --strict "$APP"
+echo "Built $APP $VERSION ($(lipo -archs "$APP/Contents/MacOS/SSDHealth"))"

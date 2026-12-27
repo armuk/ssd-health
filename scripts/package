@@ -1,0 +1,55 @@
+#!/bin/bash
+# Builds a disk image for other Macs, signed and notarized by Apple. See docs/releasing.md.
+#   SIGN_IDENTITY=- scripts/package   makes an unsigned one, to try the packaging
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application}"
+export ARCHS="${ARCHS:-arm64 x86_64}"
+PROFILE="${NOTARY_PROFILE:-ssd-health}"
+DMG="dist/SSD-Health-$(cat VERSION).dmg"
+
+if [[ "$SIGN_IDENTITY" != - ]] \
+    && [[ "$(security find-identity -v -p codesigning)" != *"$SIGN_IDENTITY"* ]]; then
+    echo "No \"$SIGN_IDENTITY\" certificate on this Mac. See docs/releasing.md." >&2
+    exit 1
+fi
+
+# A signed release must match the code that people can read on GitHub.
+if [[ "$SIGN_IDENTITY" != - ]]; then
+    git fetch --quiet origin main
+    if [[ -n "$(git status --porcelain)" || "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+        echo "This copy differs from main on GitHub. Commit, push and merge first." >&2
+        exit 1
+    fi
+fi
+
+scripts/build-app
+
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+
+# Notarizing the app as well lets a copy of it open for the first time without internet.
+if [[ "$SIGN_IDENTITY" != - ]]; then
+    ditto -c -k --keepParent "dist/SSD Health.app" "$staging/app.zip"
+    xcrun notarytool submit "$staging/app.zip" --keychain-profile "$PROFILE" --wait
+    xcrun stapler staple "dist/SSD Health.app"
+    rm "$staging/app.zip"
+fi
+
+ditto "dist/SSD Health.app" "$staging/SSD Health.app"
+ln -s /Applications "$staging/Applications"
+rm -f "$DMG"
+hdiutil create -quiet -volname "SSD Health" -srcfolder "$staging" -format UDZO "$DMG"
+
+if [[ "$SIGN_IDENTITY" == - ]]; then
+    echo "Built $DMG, unsigned. Other Macs will refuse to open it."
+    exit 0
+fi
+
+codesign --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
+xcrun stapler staple "$DMG"
+spctl --assess --type open --context context:primary-signature --verbose "$DMG"
+(cd dist && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
+echo "Built $DMG, signed and notarized, from commit $(git rev-parse HEAD)."

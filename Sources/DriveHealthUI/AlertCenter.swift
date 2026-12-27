@@ -1,0 +1,112 @@
+import DriveHealthCore
+import Foundation
+import UserNotifications
+
+public enum AlertSettings {
+    public static let enabledKey = "alertsEnabled"
+    /// In Celsius. 0 means the drive's own limit.
+    public static let temperatureLimitKey = "alertTemperatureLimit"
+    static let announcedKey = "announcedIssues"
+    static let announcedFirmwareKey = "announcedFirmware"
+    static let announcedUpdateKey = "announcedUpdate"
+}
+
+/// Sends a notification when a drive develops a new problem.
+@MainActor
+final class AlertCenter: NSObject, UNUserNotificationCenterDelegate {
+    private let defaults: UserDefaults
+    private var tracker: AlertTracker
+    private var slowEnclosures: Set<UInt64> = []
+
+    /// Notifications need an app bundle, which `swift run` and the tests don't have.
+    private let center = Bundle.main.bundleURL.pathExtension == "app"
+        ? UNUserNotificationCenter.current() : nil
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        defaults.register(defaults: [AlertSettings.enabledKey: true])
+        let saved = defaults.dictionary(forKey: AlertSettings.announcedKey) as? [String: [String]] ?? [:]
+        tracker = AlertTracker(
+            announced: saved.mapValues { Set($0.compactMap(HealthIssue.init(rawValue:))) })
+        super.init()
+        center?.delegate = self
+    }
+
+    func requestPermission() {
+        center?.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func check(_ drives: [DriveSnapshot]) {
+        // While alerts are off nothing is marked as announced, so turning them on reports it.
+        guard defaults.bool(forKey: AlertSettings.enabledKey) else { return }
+        let limit = defaults.integer(forKey: AlertSettings.temperatureLimitKey)
+        let before = tracker
+        for drive in drives {
+            guard let health = drive.health, let key = drive.permanentID else { continue }
+            let new = tracker.update(
+                drive: key, health: health, controller: drive.controller,
+                temperatureLimit: limit > 0 ? limit : nil)
+            for issue in new { send(issue, for: drive, health: health) }
+        }
+        if tracker != before {
+            defaults.set(
+                tracker.announced.mapValues { $0.map(\.rawValue) }, forKey: AlertSettings.announcedKey)
+        }
+    }
+
+    /// Announces each firmware version once per drive.
+    func announceFirmware(_ version: String, for drive: DriveSnapshot) {
+        guard defaults.bool(forKey: AlertSettings.enabledKey), let key = drive.permanentID else { return }
+        var announced = defaults.dictionary(forKey: AlertSettings.announcedFirmwareKey) ?? [:]
+        guard announced[key] as? String != version else { return }
+        announced[key] = version
+        defaults.set(announced, forKey: AlertSettings.announcedFirmwareKey)
+        send("Firmware update available: \(version)", for: drive)
+    }
+
+    /// Announces each new version of the app once.
+    func announceUpdate(_ version: AppVersion) {
+        guard defaults.bool(forKey: AlertSettings.enabledKey),
+              defaults.string(forKey: AlertSettings.announcedUpdateKey) != version.description
+        else { return }
+        defaults.set(version.description, forKey: AlertSettings.announcedUpdateKey)
+        send("Version \(version) is available. Open it from the menu bar.", title: "SSD Health")
+    }
+
+    /// Announces a slow link once, until the link recovers or the drive is reconnected.
+    func checkEnclosure(_ status: EnclosureStatus?, of drive: DriveSnapshot) {
+        guard defaults.bool(forKey: AlertSettings.enabledKey), let status, status.isSlow else {
+            slowEnclosures.remove(drive.id)
+            return
+        }
+        if slowEnclosures.insert(drive.id).inserted { send(status.warning, for: drive) }
+    }
+
+    private func send(_ issue: HealthIssue, for drive: DriveSnapshot, health: HealthLog) {
+        var text = issue.message
+        if issue == .hot {
+            let unit = defaults.string(forKey: TemperatureUnit.key)
+                .flatMap(TemperatureUnit.init(rawValue:)) ?? .celsius
+            text += " It is at \(unit.format(health.temperatureCelsius))."
+        }
+        send(text, for: drive)
+    }
+
+    private func send(_ text: String, for drive: DriveSnapshot) { send(text, title: drive.model) }
+
+    private func send(_ text: String, title: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = text
+        content.sound = .default
+        center?.add(UNNotificationRequest(
+            identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    /// Shows alerts even while the app is in front.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+}

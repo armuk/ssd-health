@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f6fd6"/><stop offset="1" stop-color="#123a86"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dfe7f3"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS icons sit in an 824-point rounded square inside the 1024 canvas. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#back)"/>
+  <!-- An M.2 drive: a card with a notched connector on the left and a screw cut-out on the right. -->
+  <path fill="url(#card)" d="M250 352 H790 a28 28 0 0 1 28 28 V466 a46 46 0 0 0 0 92 V644 a28 28 0 0 1 -28 28
+    H250 a28 28 0 0 1 -28 -28 V604 H262 V564 H222 V380 a28 28 0 0 1 28 -28 Z"/>
+  <path fill="none" stroke="#1f9d57" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"
+    d="M306 512 H404 L456 420 L534 604 L588 512 H716"/>
+</svg>
