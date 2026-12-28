@@ -33,6 +33,7 @@ struct HistoryTab: View {
     @State private var points: [HistoryPoint]?
     @State private var writes: [DailyWrites] = []
     @State private var export: CSVFile?
+    @State private var exportName = ""
     @State private var isExporting = false
     @State private var exportProblem: String?
 
@@ -51,10 +52,13 @@ struct HistoryTab: View {
                 .labelsHidden()
                 .frame(width: 280)
                 Spacer()
-                Button("Export All History…", systemImage: "square.and.arrow.up") {
-                    Task { await prepareExport() }
+                Menu("Export", systemImage: "square.and.arrow.up") {
+                    ForEach(HistoryExport.allCases, id: \.self) { choice in
+                        Button(choice.title) { Task { await prepareExport(choice) } }
+                    }
                 }
-                .disabled(points?.isEmpty != false)
+                .fixedSize()
+                .disabled(drive.permanentID == nil)
             }
             .padding([.top, .horizontal], 20)
             if let exportProblem {
@@ -74,16 +78,17 @@ struct HistoryTab: View {
         }
         .fileExporter(
             isPresented: $isExporting, document: export, contentType: .commaSeparatedText,
-            defaultFilename: "\(drive.model) history"
+            defaultFilename: exportName
         ) { result in
             if case .failure(let error) = result { report(error) }
             export = nil
         }
     }
 
-    private func prepareExport() async {
+    private func prepareExport(_ choice: HistoryExport) async {
         do {
-            guard let text = try await store.csv(for: drive) else { return }
+            guard let text = try await store.csv(for: drive, choice) else { return }
+            exportName = "\(drive.model) \(choice.fileSuffix)".fileNameSafe
             exportProblem = nil
             export = CSVFile(text: text)
             isExporting = true
@@ -94,6 +99,24 @@ struct HistoryTab: View {
 
     private func report(_ error: Error) {
         exportProblem = "The history could not be exported: \(error.localizedDescription)"
+    }
+}
+
+private extension HistoryExport {
+    var title: String {
+        switch self {
+        case .readings: "Recent Readings…"
+        case .daily: "Daily Summaries…"
+        case .events: "Events…"
+        }
+    }
+
+    var fileSuffix: String {
+        switch self {
+        case .readings: "readings"
+        case .daily: "daily history"
+        case .events: "events"
+        }
     }
 }
 
@@ -141,12 +164,16 @@ struct HistoryView: View {
 
     private var temperature: some View {
         let line = series("Temperature") { unit.convert($0.averageCelsius) }
-        return chart("Temperature", padded(line, by: 5), [line], unit.label)
+        // A day is drawn finely enough for the average to show every peak.
+        guard range != .day else { return chart("Temperature", padded([line], by: 5), [line], unit.label) }
+        let average = ChartSeries("Average", points: line.points)
+        let highest = series("Highest", .second) { unit.convert($0.highestCelsius) }
+        return chart("Temperature", padded([average, highest], by: 5), [average, highest], unit.label)
     }
 
     private var written: some View {
         let line = series("Total data written") { $0.bytesWritten }
-        return chart("Total data written", padded(line, by: 1e9), [line], formatBytes)
+        return chart("Total data written", padded([line], by: 1e9), [line], formatBytes)
     }
 
     private var speed: some View {
@@ -165,8 +192,8 @@ struct HistoryView: View {
     }
 
     /// The range of a line with some room around it, so that a flat line sits in the middle.
-    private func padded(_ line: ChartSeries, by margin: Double) -> ClosedRange<Double> {
-        let values = line.points.map(\.value)
+    private func padded(_ lines: [ChartSeries], by margin: Double) -> ClosedRange<Double> {
+        let values = lines.flatMap(\.points).map(\.value)
         let low = values.min() ?? 0, high = values.max() ?? 0
         let room = max(margin, (high - low) * 0.1)
         return max(0, low - room)...(high + room)

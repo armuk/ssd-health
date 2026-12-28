@@ -65,7 +65,7 @@ public struct ContentView: View {
                 enclosure: store.enclosures[drive.id], endurance: store.endurance[drive.id])
         case .performance: PerformanceView(points: store.activity[drive.id] ?? [], now: .now)
         case .history: HistoryTab(store: store, drive: drive)
-        case .logs: LogsTab(drive: drive)
+        case .logs: LogsTab(store: store, drive: drive)
         }
     }
 }

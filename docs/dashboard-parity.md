@@ -18,14 +18,15 @@ not run, so some items may only appear for certain drives.
 | Interface speed: drive capability and current link | PCI registers in the I/O Registry | Yes, for the enclosure and for the drive inside it |
 | Charts: read and write MB/s and IOPS | I/O Registry counters | Yes, five minutes live, plus speed in history |
 | Chart: read and write queue | I/O Registry timings | Yes, with response time |
-| Chart: temperature | SMART, sampled every minute | Yes, up to a year |
+| Chart: temperature | SMART, sampled every minute | Yes, for a day, week, month or year |
 | Short and extended self-test | NVMe self-test log | Shows results. macOS has no way to start one |
 | TRIM now and on a schedule | macOS manages TRIM itself | Reports support only |
 | Firmware update notice | The list Dashboard downloads from SANDISK | Yes, without installing |
 
 Left out on purpose: installing firmware, secure erase, gaming mode and RGB.
 
-Beyond Dashboard, the app keeps a history of life remaining, total data written and average speed.
+Beyond Dashboard, the app keeps a history of life remaining, total data written and average speed, and a
+timeline of events.
 
 ## Firmware list
 

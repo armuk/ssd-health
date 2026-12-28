@@ -17,7 +17,7 @@ extension [UInt8] {
 
     func ascii(at offset: Int, bytes count: Int) -> String {
         String(decoding: self[offset..<offset + count], as: UTF8.self)
-            .trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
+            .cleaned()
     }
 }
 

@@ -1,13 +1,16 @@
 import DriveHealthCore
 import SwiftUI
 
-/// Loads a drive's own logs and keeps them up to date.
+/// Shows the app's events for a drive above the drive's own logs, and keeps both up to date.
 struct LogsTab: View {
+    let store: DriveStore
     let drive: DriveSnapshot
+    @State private var events: [HistoryEvent] = []
     @State private var result: Result<DriveLogs?, Error>?
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            if drive.permanentID != nil { EventsView(events: events) }
             switch result {
             case nil:
                 ProgressView("Reading logs…").padding(40)
@@ -24,6 +27,7 @@ struct LogsTab: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .task(id: "\(drive.id) \(store.historyVersion)") { events = await store.events(for: drive) }
         .task(id: drive.id) {
             result = nil
             while !Task.isCancelled {
@@ -33,6 +37,53 @@ struct LogsTab: View {
                 result = latest
                 try? await Task.sleep(for: .seconds(30))
             }
+        }
+    }
+}
+
+/// A timeline of what the app has noticed, newest first.
+struct EventsView: View {
+    let events: [HistoryEvent]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Events").font(.headline)
+            if events.isEmpty {
+                Text("Nothing has changed since SSD Health started keeping events.").foregroundStyle(.secondary)
+            }
+            ForEach(events) { event in
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: event.symbol).foregroundStyle(event.color)
+                    Text(event.message).fixedSize(horizontal: false, vertical: true)
+                    if event.count > 1 { Text("\(event.count) times").foregroundStyle(.secondary) }
+                    Spacer(minLength: 12)
+                    Text(event.latest.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .panel()
+        .padding([.top, .horizontal], 20)
+        .frame(maxWidth: 900).frame(maxWidth: .infinity)
+    }
+}
+
+private extension HistoryEvent {
+    var symbol: String {
+        switch kind {
+        case .issue, .mediaErrors, .enclosure: "exclamationmark.triangle.fill"
+        case .cleared: "checkmark.circle.fill"
+        case .life, .spare: "chart.line.downtrend.xyaxis"
+        case .firmware: "cpu"
+        case .unsafeShutdowns: "bolt.fill"
+        case .errorEntries: "doc.text"
+        }
+    }
+
+    var color: Color {
+        switch kind {
+        case .issue, .mediaErrors, .enclosure: .orange
+        case .cleared: .green
+        default: .secondary
         }
     }
 }

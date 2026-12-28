@@ -11,18 +11,28 @@ public struct EnclosureLink: Equatable, Sendable {
     }
 
     /// Asks System Information for the connected devices, by Thunderbolt bus number. This takes a
-    /// moment, so call it off the main thread.
-    public static func readAll() -> [Int: EnclosureLink] {
+    /// moment, so call it off the main thread. Nil when it gives no answer in time.
+    public static func readAll() -> [Int: EnclosureLink]? {
+        output(of: "/usr/sbin/system_profiler", ["SPThunderboltDataType", "-json"], within: 15).map(parse)
+    }
+
+    /// Nil when the program can't be started, fails, or has to be stopped after `seconds`.
+    static func output(of program: String, _ arguments: [String], within seconds: TimeInterval) -> Data? {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
-        process.arguments = ["SPThunderboltDataType", "-json"]
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = arguments
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return [:] }
+        guard (try? process.run()) != nil else { return nil }
+        // The program is ended by force, because one that hangs may ignore a polite request.
+        let id = process.processIdentifier
+        let stop = DispatchWorkItem { if process.isRunning { kill(id, SIGKILL) } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: stop)
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return parse(data)
+        stop.cancel()
+        return process.terminationReason == .exit && process.terminationStatus == 0 ? data : nil
     }
 
     /// A bus with several devices is left out, because it isn't clear which one holds the drive.
@@ -40,7 +50,8 @@ public struct EnclosureLink: Equatable, Sendable {
                   let speed = (upstream["current_speed_key"] as? String)?
                       .split(separator: " ").first.flatMap({ Int($0) })
             else { return }
-            let device = devices[0]["device_name_key"] as? String ?? "Enclosure"
+            let given = (devices[0]["device_name_key"] as? String)?.cleaned() ?? ""
+            let device = given.isEmpty ? "Enclosure" : given
             result[number] = EnclosureLink(name: device, gigabitsPerSecond: speed)
         }
     }

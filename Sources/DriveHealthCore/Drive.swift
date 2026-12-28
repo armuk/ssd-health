@@ -52,8 +52,8 @@ public final class Drive {
 
         let deviceInfo = Self.property("Device Characteristics", of: device) as? [String: Any]
         let protocolInfo = Self.property("Protocol Characteristics", of: device) as? [String: Any]
-        model = (deviceInfo?["Product Name"] as? String)?
-            .trimmingCharacters(in: .whitespaces) ?? "Unknown drive"
+        let name = (deviceInfo?["Product Name"] as? String)?.cleaned() ?? ""
+        model = name.isEmpty ? "Unknown drive" : name
         interconnect = protocolInfo?["Physical Interconnect"] as? String ?? "Unknown"
         location = protocolInfo?["Physical Interconnect Location"] as? String ?? "Unknown"
         bsdName = Self.childProperty("BSD Name", of: device) as? String

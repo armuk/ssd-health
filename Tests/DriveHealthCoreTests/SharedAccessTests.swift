@@ -26,7 +26,7 @@ final class SharedAccessTests: XCTestCase {
         XCTAssertEqual(busy, "Another program is using the drive. The app will try again shortly.")
         let other = IOKitError(code: kIOReturnIOError).localizedDescription
         XCTAssertTrue(other.contains("0xe00002ca"), other)
-        XCTAssertEqual(HistoryStore.DatabaseError(description: "disk full").localizedDescription, "disk full")
+        XCTAssertEqual(Database.Failure(description: "disk full").localizedDescription, "disk full")
     }
 
     private final class LockedList: @unchecked Sendable {

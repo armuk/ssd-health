@@ -128,7 +128,7 @@ if let snapshots = attempt("App data", DriveSnapshot.readAll) {
         row("  PCIe link now / maximum", [snapshot.currentLink, snapshot.maximumLink]
             .map { $0?.description ?? "not reported" }.joined(separator: " / "))
         // Volume names can be personal, and this output ends up in build logs.
-        if let link = snapshot.thunderboltBus.flatMap({ EnclosureLink.readAll()[$0] }) {
+        if let link = snapshot.thunderboltBus.flatMap({ EnclosureLink.readAll()?[$0] }) {
             row("  Enclosure", "\(link.name), \(link.gigabitsPerSecond) Gb/s")
         }
         if let logs = attempt("  Logs", { try DriveLogs.read(drive: snapshot.id) }) ?? nil {

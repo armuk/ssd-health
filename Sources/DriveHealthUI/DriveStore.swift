@@ -16,6 +16,12 @@ public final class DriveStore {
     public private(set) var lastUpdated: Date?
     /// Why history isn't being saved, if it isn't.
     private(set) var historyProblem: String?
+    /// Set when the history had to be shortened to stay within its size limit.
+    private(set) var historyNotice: String?
+    /// Set when drives have stopped giving readings.
+    public private(set) var watchProblem: String?
+    /// Goes up when events may have changed.
+    private(set) var historyVersion = 0
     /// The last few minutes of activity, by drive id. Only recorded while a window is open.
     private(set) var activity: [DriveSnapshot.ID: [ActivityPoint]] = [:]
 
@@ -32,6 +38,10 @@ public final class DriveStore {
     @ObservationIgnored private var liveMeter = RateMeter()
     @ObservationIgnored private var background: Task<Void, Never>?
     @ObservationIgnored private var onlineChecks: Task<Void, Never>?
+    @ObservationIgnored private var housekeeping: Task<Void, Never>?
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var readingWatch = ReadingWatch(now: .now)
+    @ObservationIgnored private var slowEnclosures: Set<DriveSnapshot.ID> = []
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private let alerts = AlertCenter()
 
@@ -57,6 +67,21 @@ public final class DriveStore {
                 await updateEndurance()
                 await updateEnclosures()
                 try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        housekeeping = Task {
+            // Leaves the first few minutes after launch alone.
+            try? await Task.sleep(for: .seconds(180))
+            while !Task.isCancelled {
+                await tidyHistory()
+                try? await Task.sleep(for: .seconds(24 * 3600))
+            }
+        }
+        // Kept apart, so that it still notices when a reading never comes back.
+        watchdog = Task {
+            while !Task.isCancelled {
+                watchProblem = readingWatch.problem(at: .now)
+                try? await Task.sleep(for: .seconds(30))
             }
         }
         // Kept apart, so that a slow server can't hold up history or alerts.
@@ -105,6 +130,8 @@ public final class DriveStore {
             }
             problem = nil
             lastUpdated = .now
+            readingWatch.read(drives, at: .now)
+            watchProblem = readingWatch.problem(at: .now)
             alerts.check(drives)
         case .failure(let error):
             problem = "The drives could not be read: \(error.localizedDescription)"
@@ -147,9 +174,38 @@ public final class DriveStore {
         return (try? await history.dailyWrites(drive: key, since: start)) ?? []
     }
 
-    func csv(for drive: DriveSnapshot) async throws -> String? {
+    func csv(for drive: DriveSnapshot, _ export: HistoryExport) async throws -> String? {
         guard let history, let key = drive.permanentID else { return nil }
-        return try await history.csv(drive: key)
+        return try await history.csv(drive: key, export)
+    }
+
+    /// The newest events of a drive.
+    func events(for drive: DriveSnapshot) async -> [HistoryEvent] {
+        guard let history, let key = drive.permanentID else { return [] }
+        return (try? await history.events(drive: key, limit: 200)) ?? []
+    }
+
+    func historyInfo() async -> HistoryInfo? { try? await history?.info() }
+
+    /// Deletes the history of one drive by its permanent ID, or of all drives.
+    func deleteHistory(of drive: String?) async throws {
+        try await history?.delete(drive: drive)
+        alerts.forget(drive)
+        historyVersion += 1
+        await updateEndurance()
+    }
+
+    private func tidyHistory() async {
+        guard let history else { return }
+        let limits = HistoryLimits()
+        do {
+            let days = try await history.housekeep(limits: limits)
+            historyNotice = days < limits.readingDays
+                ? "The history file reached its size limit, so every reading is kept for \(days) days for now."
+                : nil
+        } catch {
+            historyNotice = "Old history could not be summarised: \(error.localizedDescription)"
+        }
     }
 
     private func updateEndurance() async {
@@ -170,13 +226,28 @@ public final class DriveStore {
             enclosures = [:]
             return
         }
-        let links = await Task.detached { EnclosureLink.readAll() }.value
+        // Without an answer, the last known speeds stand.
+        guard let links = await Task.detached(operation: { EnclosureLink.readAll() }).value else { return }
         let memory = FastestLinks(defaults: .standard)
         enclosures = drives.reduce(into: [:]) { result, drive in
             guard drive.isExternal, let link = drive.thunderboltBus.flatMap({ links[$0] }) else { return }
             result[drive.id] = memory.status(of: link)
         }
-        for drive in drives { alerts.checkEnclosure(enclosures[drive.id], of: drive) }
+        for drive in drives {
+            alerts.checkEnclosure(enclosures[drive.id], of: drive)
+            await recordEnclosure(of: drive)
+        }
+    }
+
+    /// Saves a slow connection once, until it recovers or the drive is reconnected.
+    private func recordEnclosure(of drive: DriveSnapshot) async {
+        guard let status = enclosures[drive.id], status.isSlow else {
+            slowEnclosures.remove(drive.id)
+            return
+        }
+        guard let history, let key = drive.permanentID, slowEnclosures.insert(drive.id).inserted else { return }
+        try? await history.recordSlowEnclosure(status.warning, drive: key, at: .now)
+        historyVersion += 1
     }
 
     private func sampleActivity() async {
@@ -203,10 +274,14 @@ public final class DriveStore {
             guard let health = drive.health, let key = drive.permanentID else { continue }
             do {
                 try await history.add(HistorySample(time: time, health: health, rate: rate), drive: key)
+                try await history.recordChanges(
+                    drive: key, health: health, controller: drive.controller,
+                    temperatureLimit: alerts.temperatureLimit, at: time)
                 historyProblem = nil
             } catch {
                 historyProblem = "History can't be saved: \(error.localizedDescription)"
             }
         }
+        historyVersion += 1
     }
 }

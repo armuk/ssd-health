@@ -6,22 +6,25 @@ public struct MenuBarLabel: View {
     public static let showsTemperatureKey = "menuBarTemperature"
 
     private let drives: [DriveSnapshot]
+    private let hasStopped: Bool
     @AppStorage(MenuBarLabel.showsTemperatureKey) private var showsTemperature = true
     @AppStorage(TemperatureUnit.key) private var unit = TemperatureUnit.celsius
 
-    public init(drives: [DriveSnapshot]) {
+    /// `hasStopped` means that the drives are no longer giving readings.
+    public init(drives: [DriveSnapshot], hasStopped: Bool = false) {
         self.drives = drives
+        self.hasStopped = hasStopped
     }
 
     public var body: some View {
-        Image(systemName: Self.symbol(for: drives)).accessibilityLabel("SSD Health")
-        if showsTemperature, let celsius = Self.temperature(of: drives) {
+        Image(systemName: Self.symbol(for: drives, hasStopped: hasStopped)).accessibilityLabel("SSD Health")
+        if showsTemperature, !hasStopped, let celsius = Self.temperature(of: drives) {
             Text(unit.format(celsius))
         }
     }
 
-    static func symbol(for drives: [DriveSnapshot]) -> String {
-        drives.contains { $0.verdict?.issues.isEmpty == false }
+    static func symbol(for drives: [DriveSnapshot], hasStopped: Bool = false) -> String {
+        hasStopped || drives.contains { $0.verdict?.issues.isEmpty == false }
             ? "exclamationmark.triangle.fill" : "externaldrive"
     }
 

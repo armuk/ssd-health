@@ -32,6 +32,21 @@ final class AlertCenter: NSObject, UNUserNotificationCenterDelegate {
         center?.delegate = self
     }
 
+    /// The limit chosen in Settings. Nil means the drive's own.
+    var temperatureLimit: Int? {
+        let limit = defaults.integer(forKey: AlertSettings.temperatureLimitKey)
+        return limit > 0 ? limit : nil
+    }
+
+    /// Removes what was saved about a drive by its permanent ID, or about all drives.
+    func forget(_ drive: String?) {
+        tracker = AlertTracker(announced: drive.map { key in tracker.announced.filter { $0.key != key } } ?? [:])
+        for key in [AlertSettings.announcedKey, AlertSettings.announcedFirmwareKey] {
+            let saved = defaults.dictionary(forKey: key) ?? [:]
+            defaults.set(drive.map { name in saved.filter { $0.key != name } } ?? [:], forKey: key)
+        }
+    }
+
     func requestPermission() {
         center?.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
@@ -39,13 +54,12 @@ final class AlertCenter: NSObject, UNUserNotificationCenterDelegate {
     func check(_ drives: [DriveSnapshot]) {
         // While alerts are off nothing is marked as announced, so turning them on reports it.
         guard defaults.bool(forKey: AlertSettings.enabledKey) else { return }
-        let limit = defaults.integer(forKey: AlertSettings.temperatureLimitKey)
         let before = tracker
         for drive in drives {
             guard let health = drive.health, let key = drive.permanentID else { continue }
             let new = tracker.update(
                 drive: key, health: health, controller: drive.controller,
-                temperatureLimit: limit > 0 ? limit : nil)
+                temperatureLimit: temperatureLimit)
             for issue in new { send(issue, for: drive, health: health) }
         }
         if tracker != before {

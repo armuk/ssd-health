@@ -18,10 +18,10 @@ struct SSDHealthApp: App {
         MenuBarExtra {
             DriveMenu(store: delegate.store, presence: delegate.presence)
         } label: {
-            MenuBarLabel(drives: delegate.store.drives)
+            MenuBarLabel(drives: delegate.store.drives, hasStopped: delegate.store.watchProblem != nil)
                 .suppliesMainWindow(id: "main", to: delegate.presence)
         }
-        Settings { SettingsView(updates: delegate.store.updates) }
+        Settings { SettingsView(store: delegate.store, updates: delegate.store.updates) }
     }
 }
 
@@ -63,6 +63,7 @@ private struct DriveMenu: View {
     @AppStorage(TemperatureUnit.key) private var unit = TemperatureUnit.celsius
 
     var body: some View {
+        if let problem = store.watchProblem { Text(problem) }
         ForEach(store.drives) { Text($0.summary(in: unit)) }
         Divider()
         if let version = store.updates.available {
@@ -76,6 +77,7 @@ private struct DriveMenu: View {
 }
 
 private struct SettingsView: View {
+    let store: DriveStore
     let updates: UpdateChecker
     @AppStorage(TemperatureUnit.key) private var unit = TemperatureUnit.celsius
     @AppStorage(AlertSettings.enabledKey) private var alertsEnabled = true
@@ -116,6 +118,7 @@ private struct SettingsView: View {
                 + "SANDISK and GitHub can see your internet address when the app checks.")
                 .foregroundStyle(.secondary)
             Text("History is recorded only while SSD Health is running.").foregroundStyle(.secondary)
+            HistorySettings(store: store)
         }
         .formStyle(.grouped)
         .frame(width: 440)

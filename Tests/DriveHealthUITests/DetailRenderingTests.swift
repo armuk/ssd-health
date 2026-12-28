@@ -177,6 +177,45 @@ final class DetailRenderingTests: XCTestCase {
         XCTAssertNil(MenuBarLabel.temperature(of: [unknown]))
         XCTAssertEqual(MenuBarLabel.symbol(for: [unknown, healthy]), "externaldrive")
         XCTAssertEqual(MenuBarLabel.symbol(for: [healthy, failing]), "exclamationmark.triangle.fill")
+        XCTAssertEqual(MenuBarLabel.symbol(for: [healthy], hasStopped: true), "exclamationmark.triangle.fill")
+    }
+
+    func testStoppedReadingsAreNoticed() throws {
+        let start = SuspendingClock.now
+        let healthy = example(health: try log()), silent = example(health: nil)
+        var watch = ReadingWatch(now: start)
+        watch.read([healthy], at: start)
+        XCTAssertNil(watch.problem(at: start + .seconds(599)))
+        XCTAssertEqual(watch.problem(at: start + .seconds(600)), "Drives haven't been read for over 10 minutes")
+        watch.read([silent], at: start + .seconds(600))
+        XCTAssertEqual(
+            watch.problem(at: start + .seconds(600)), "Example SSD 1TB hasn't given a reading for over 10 minutes")
+        watch.read([], at: start + .seconds(660))
+        XCTAssertNil(watch.problem(at: start + .seconds(660)))
+        // A drive that never gave a reading isn't a fault.
+        var other = ReadingWatch(now: start)
+        other.read([silent], at: start + .seconds(900))
+        XCTAssertNil(other.problem(at: start + .seconds(900)))
+    }
+
+    func testEventsAndPeaks() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = try HistoryStore(path: ":memory:")
+        try await store.recordChanges(drive: "A", health: try log(), controller: nil, temperatureLimit: nil, at: now)
+        let worse = try log { $0[5] = 2; $0[144] = 9; $0[160] = 1 }
+        try await store.recordChanges(drive: "A", health: worse, controller: nil, temperatureLimit: nil, at: now)
+        let events = try await store.events(drive: "A")
+        XCTAssertEqual(events.count, 4)
+        try render(EventsView(events: events), .light, as: "events")
+
+        let points = (0..<168).map { i -> HistoryPoint in
+            let celsius: Double = 42 + 5 * sin(Double(i) / 12)
+            return HistoryPoint(
+                time: now.addingTimeInterval(Double(i - 168) * 3600), averageCelsius: celsius,
+                lifeRemainingPercent: 99, bytesWritten: 1e12, readBytesPerSecond: 1e7,
+                writtenBytesPerSecond: 1e7, highestCelsius: celsius + (i == 90 ? 30 : 4))
+        }
+        try render(HistoryView(points: points, range: .week, now: now), .light, as: "history-week")
     }
 
     func testFahrenheit() {
