@@ -40,5 +40,6 @@ struct PerformanceView: View {
             ],
             times: now.addingTimeInterval(-DriveStore.activityWindow)...now,
             values: 0...max(peak * 1.1, minimum), gap: 10, format: format)
+            .panel()
     }
 }

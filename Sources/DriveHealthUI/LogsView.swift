@@ -70,18 +70,22 @@ struct EventsView: View {
 private extension HistoryEvent {
     var symbol: String {
         switch kind {
-        case .issue, .mediaErrors, .enclosure: "exclamationmark.triangle.fill"
+        case .issue, .mediaErrors, .enclosure, .space: "exclamationmark.triangle.fill"
         case .cleared: "checkmark.circle.fill"
         case .life, .spare: "chart.line.downtrend.xyaxis"
         case .firmware: "cpu"
         case .unsafeShutdowns: "bolt.fill"
         case .errorEntries: "doc.text"
+        case .dropped: "cable.connector.slash"
+        case .removed: "eject"
+        case .returned: "cable.connector"
+        case .heat, .likelyHeat: "thermometer.high"
         }
     }
 
     var color: Color {
         switch kind {
-        case .issue, .mediaErrors, .enclosure: .orange
+        case .issue, .mediaErrors, .enclosure, .space, .dropped, .heat: .orange
         case .cleared: .green
         default: .secondary
         }

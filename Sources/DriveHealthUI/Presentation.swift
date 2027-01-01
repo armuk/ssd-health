@@ -68,6 +68,18 @@ func formatMinutes(_ minutes: UInt64) -> String {
     minutes == 1 ? "1 minute" : "\(minutes.formatted()) minutes"
 }
 
+/// Rounded, because a forecast is only rough.
+func spaceLeftText(days: Double) -> String {
+    switch days {
+    case ..<1: return "less than a day"
+    case ..<14:
+        let whole = Int(days.rounded())
+        return "about \(whole) \(whole == 1 ? "day" : "days")"
+    case ..<60: return "about \(Int((days / 7).rounded())) weeks"
+    default: return "about \(Int((days / 30.4).rounded())) months"
+    }
+}
+
 func formatRate(_ bytesPerSecond: Double) -> String {
     let digits = bytesPerSecond > 0 && bytesPerSecond < 1e7 ? 1 : 0
     return (bytesPerSecond / 1e6).formatted(.number.precision(.fractionLength(digits))) + " MB/s"

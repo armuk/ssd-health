@@ -20,7 +20,7 @@ final class DetailRenderingTests: XCTestCase {
         }
     }
 
-    private func example(health: HealthLog?, problem: String? = nil) -> DriveSnapshot {
+    private func example(health: HealthLog?, problem: String? = nil, freeBytes: Int64 = 380_000_000_000) -> DriveSnapshot {
         var identify = [UInt8](repeating: 0, count: 4096)
         identify.replaceSubrange(4..<24, with: Array("EXAMPLE0000000000001".utf8))
         identify.replaceSubrange(24..<64, with: Array("Example SSD 1TB".utf8) + [UInt8](repeating: 32, count: 25))
@@ -29,14 +29,14 @@ final class DetailRenderingTests: XCTestCase {
         identify[256] = 1 << 4
         identify[266] = UInt8((273 + 90) & 0xFF); identify[267] = 1
         identify[268] = UInt8((273 + 94) & 0xFF); identify[269] = 1
-        identify[520] = 1 << 2
+        identify[520] = 1 << 2; identify[322] = 1
         return DriveSnapshot(
             id: 1, model: "Example SSD 1TB", interconnect: health == nil ? "USB" : "PCI-Express",
             isExternal: true, bsdName: "disk4", capacityBytes: 1_000_204_886_016,
             controller: health == nil ? nil : ControllerInfo(identify), health: health,
             healthProblem: problem,
             volumes: [Volume(id: "disk5s1", name: "Projects", fileSystem: "APFS",
-                             totalBytes: 1_000_000_000_000, freeBytes: 380_000_000_000)],
+                             totalBytes: 1_000_000_000_000, freeBytes: freeBytes, path: "/Volumes/Projects", uuid: "A")],
             currentLink: health == nil ? nil : PCIeLink(generation: 4, lanes: 4),
             maximumLink: health == nil ? nil : PCIeLink(generation: 4, lanes: 4))
     }
@@ -95,7 +95,13 @@ final class DetailRenderingTests: XCTestCase {
                 lifeRemainingPercent: 99, bytesWritten: 22.56e12 + x * 4e8,
                 readBytesPerSecond: read, writtenBytesPerSecond: written)
         }
-        try render(HistoryView(points: points, range: .day, now: now), .light, as: "history-light")
+        let slowdowns = [now - 40_000, now - 39_700].map { HeatSlowdown(time: $0, isCertain: true) }
+        let space = SpaceHistory(
+            pool: SpacePool(id: "A", names: ["Projects"], totalBytes: 1_000_000_000_000, freeBytes: 380_000_000_000),
+            points: (0..<24).map { SpacePoint(time: now + Double($0 - 24) * 3600, freeBytes: 4.2e11 - Double($0) * 2e9) })
+        try render(
+            HistoryView(points: points, spaces: [space], slowdowns: slowdowns, range: .day, now: now),
+            .light, as: "history-light")
         try render(HistoryView(points: points, range: .day, now: now), .dark, as: "history-dark")
     }
 
@@ -216,6 +222,15 @@ final class DetailRenderingTests: XCTestCase {
                 writtenBytesPerSecond: 1e7, highestCelsius: celsius + (i == 90 ? 30 : 4))
         }
         try render(HistoryView(points: points, range: .week, now: now), .light, as: "history-week")
+    }
+
+    func testLowSpace() throws {
+        let drive = example(health: try log { $0[216] = 3; $0[224] = 130 }, freeBytes: 60_000_000_000)
+        try render(DriveDetailView(drive: drive, spaceForecasts: ["A": 24]), .light, as: "low-space")
+        XCTAssertEqual(spaceLeftText(days: 0.5), "less than a day")
+        XCTAssertEqual(spaceLeftText(days: 1.2), "about 1 day")
+        XCTAssertEqual(spaceLeftText(days: 24), "about 3 weeks")
+        XCTAssertEqual(spaceLeftText(days: 100), "about 3 months")
     }
 
     func testFahrenheit() {

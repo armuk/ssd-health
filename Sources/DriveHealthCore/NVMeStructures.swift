@@ -53,6 +53,10 @@ public struct HealthLog: Equatable, Sendable {
     public let errorLogEntries: UInt64
     public let warningTemperatureMinutes: UInt64
     public let criticalTemperatureMinutes: UInt64
+    /// How often, and for how long, the drive slowed itself down to cool off. Drives without the
+    /// counters leave them at zero.
+    public let heatSlowdowns: UInt64
+    public let heatSlowdownSeconds: UInt64
     /// Extra temperature sensors by number (1 to 8). Sensors the drive lacks are absent.
     public let sensorsCelsius: [Int: Int]
 
@@ -79,6 +83,9 @@ public struct HealthLog: Equatable, Sendable {
         errorLogEntries = bytes.littleEndian(at: 176, bytes: 16)
         warningTemperatureMinutes = bytes.littleEndian(at: 192, bytes: 4)
         criticalTemperatureMinutes = bytes.littleEndian(at: 196, bytes: 4)
+        // Two levels of slowing down, each with its own counters.
+        heatSlowdowns = bytes.littleEndian(at: 216, bytes: 4) + bytes.littleEndian(at: 220, bytes: 4)
+        heatSlowdownSeconds = bytes.littleEndian(at: 224, bytes: 4) + bytes.littleEndian(at: 228, bytes: 4)
 
         var sensors: [Int: Int] = [:]
         for i in 0..<8 {
@@ -113,6 +120,8 @@ public struct ControllerInfo: Equatable, Sendable {
     public let supportsTrim: Bool
     /// How many entries the error log can hold.
     public let errorLogCapacity: Int
+    /// Whether the drive says it can slow itself down at temperatures that the computer sets.
+    public let supportsHeatManagement: Bool
     public let warningTemperatureCelsius: Int?
     public let criticalTemperatureCelsius: Int?
     /// Nil when the drive does not report it.
@@ -135,6 +144,7 @@ public struct ControllerInfo: Equatable, Sendable {
         errorLogCapacity = Int(bytes[262]) + 1
         supportsTrim = bytes.littleEndian(at: 520, bytes: 2) & (1 << 2) != 0
 
+        supportsHeatManagement = bytes[322] & 1 != 0
         func celsius(_ offset: Int) -> Int? {
             let kelvin = Int(bytes.littleEndian(at: offset, bytes: 2))
             return kelvin == 0 ? nil : kelvin - 273

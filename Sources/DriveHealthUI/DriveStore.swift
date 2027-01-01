@@ -1,3 +1,4 @@
+import AppKit
 import DriveHealthCore
 import Foundation
 import Observation
@@ -30,6 +31,11 @@ public final class DriveStore {
     /// The enclosure of each Thunderbolt drive, by drive id.
     private(set) var enclosures: [DriveSnapshot.ID: EnclosureStatus] = [:]
 
+    /// Drives that dropped out and haven't come back.
+    public private(set) var missing: [DisconnectTracker.Missing] = []
+    /// Days until a volume is full at the recent pace, by its permanent ID.
+    private(set) var spaceForecasts: [String: Double] = [:]
+
     let firmware = FirmwareChecker()
     public let updates = UpdateChecker()
 
@@ -42,6 +48,9 @@ public final class DriveStore {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var readingWatch = ReadingWatch(now: .now)
     @ObservationIgnored private var slowEnclosures: Set<DriveSnapshot.ID> = []
+    @ObservationIgnored private var disconnects = DisconnectTracker()
+    @ObservationIgnored private var arrivals: DriveArrivals?
+    @ObservationIgnored private var lastSamples: [DriveSnapshot.ID: HistorySample] = [:]
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private let alerts = AlertCenter()
 
@@ -56,6 +65,7 @@ public final class DriveStore {
             historyProblem = "History can't be saved: \(error.localizedDescription)"
         }
         alerts.requestPermission()
+        watchForDisconnects()
         // Stops macOS from slowing the timer down when no window is open.
         let token = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep, reason: "Recording drive health")
@@ -66,6 +76,7 @@ public final class DriveStore {
                 await record()
                 await updateEndurance()
                 await updateEnclosures()
+                await updateSpace()
                 try? await Task.sleep(for: .seconds(60))
             }
         }
@@ -92,6 +103,54 @@ public final class DriveStore {
                 try? await Task.sleep(for: .seconds(60))
             }
         }
+    }
+
+    /// Lets the app notice a drive that drops out at once, and tell that apart from an eject.
+    private func watchForDisconnects() {
+        arrivals = DriveArrivals { [weak self] in
+            MainActor.assumeIsolated { self?.drivesChanged() }
+        }
+        let center = NSWorkspace.shared.notificationCenter
+        func on(_ name: Notification.Name, _ body: @escaping @MainActor (DriveStore, String?) -> Void) {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notice in
+                let path = (notice.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+                MainActor.assumeIsolated {
+                    if let self { body(self, path) }
+                }
+            }
+        }
+        on(NSWorkspace.willUnmountNotification) { store, path in
+            if let path { store.disconnects.willUnmount(path, at: .now) }
+        }
+        on(NSWorkspace.didUnmountNotification) { store, _ in store.drivesChanged() }
+        on(NSWorkspace.didMountNotification) { store, _ in store.drivesChanged() }
+        on(NSWorkspace.willSleepNotification) { store, _ in store.disconnects.willSleep() }
+        on(NSWorkspace.didWakeNotification) { store, _ in store.disconnects.didWake(at: .now) }
+    }
+
+    private func drivesChanged() {
+        Task {
+            // A reading that is already under way may have started before the change.
+            if refreshing != nil { await refresh() }
+            await refresh()
+            // A drive that was just attached may need a moment before it answers.
+            if drives.contains(where: { $0.isExternal && $0.health == nil }) {
+                try? await Task.sleep(for: .seconds(3))
+                await refresh()
+            }
+        }
+    }
+
+    private func checkDisconnects(at time: Date) async {
+        let changes = disconnects.update(drives, at: time)
+        let gone = disconnects.missing.values.sorted { ($0.since, $0.model) < ($1.since, $1.model) }
+        if gone != missing { missing = gone }
+        guard !changes.isEmpty else { return }
+        for change in changes {
+            alerts.announce(change, at: time)
+            try? await history?.recordDisconnect(change, at: time)
+        }
+        historyVersion += 1
     }
 
     private func checkOnline() async {
@@ -133,6 +192,7 @@ public final class DriveStore {
             readingWatch.read(drives, at: .now)
             watchProblem = readingWatch.problem(at: .now)
             alerts.check(drives)
+            await checkDisconnects(at: .now)
         case .failure(let error):
             problem = "The drives could not be read: \(error.localizedDescription)"
         }
@@ -165,6 +225,23 @@ public final class DriveStore {
             historyProblem = "History can't be read: \(error.localizedDescription)"
             return []
         }
+    }
+
+    /// The free space of each group of volumes on a drive.
+    func space(for drive: DriveSnapshot, range: HistoryRange) async -> [SpaceHistory] {
+        guard let history, let key = drive.permanentID else { return [] }
+        var result: [SpaceHistory] = []
+        for pool in SpacePool.pools(of: drive.volumes) {
+            let points = (try? await history.space(
+                drive: key, volume: pool.id, since: .now - range.duration, bucket: range.bucket)) ?? []
+            if !points.isEmpty { result.append(SpaceHistory(pool: pool, points: points)) }
+        }
+        return result
+    }
+
+    func slowdowns(for drive: DriveSnapshot, range: HistoryRange) async -> [HeatSlowdown] {
+        guard let history, let key = drive.permanentID else { return [] }
+        return (try? await history.slowdowns(drive: key, since: .now - range.duration)) ?? []
     }
 
     func writes(for drive: DriveSnapshot, range: HistoryRange) async -> [DailyWrites] {
@@ -221,6 +298,26 @@ public final class DriveStore {
         endurance = result
     }
 
+    private func updateSpace() async {
+        guard let history, problem == nil else { return }
+        var forecasts: [String: Double] = [:]
+        for drive in drives {
+            guard let key = drive.permanentID else { continue }
+            try? await history.addSpace(drive.volumes, drive: key, at: .now)
+            let pools = SpacePool.pools(of: drive.volumes)
+            for warning in alerts.checkSpace(pools, of: drive, key: key) {
+                try? await history.recordLowSpace(warning, drive: key, at: .now)
+                historyVersion += 1
+            }
+            for pool in pools {
+                let points = (try? await history.space(
+                    drive: key, volume: pool.id, since: .now - HistoryRange.month.duration, bucket: 3600)) ?? []
+                forecasts[pool.id] = SpaceForecast.daysLeft(points, totalBytes: pool.totalBytes)
+            }
+        }
+        spaceForecasts = forecasts
+    }
+
     private func updateEnclosures() async {
         guard drives.contains(where: { $0.isExternal && $0.thunderboltBus != nil }) else {
             enclosures = [:]
@@ -273,10 +370,18 @@ public final class DriveStore {
             }
             guard let health = drive.health, let key = drive.permanentID else { continue }
             do {
-                try await history.add(HistorySample(time: time, health: health, rate: rate), drive: key)
-                try await history.recordChanges(
+                let sample = HistorySample(time: time, health: health, rate: rate)
+                try await history.add(sample, drive: key)
+                let isSlow = try await history.recordChanges(
                     drive: key, health: health, controller: drive.controller,
                     temperatureLimit: alerts.temperatureLimit, at: time)
+                if isSlow {
+                    alerts.announceSlowdown(of: drive, at: time)
+                } else if let last = lastSamples[drive.id], HeatSlowdown.isLikely(
+                    from: last, to: sample, warningTemperature: drive.controller?.warningTemperatureCelsius) {
+                    try await history.recordLikelySlowdown(drive: key, at: time)
+                }
+                lastSamples[drive.id] = sample
                 historyProblem = nil
             } catch {
                 historyProblem = "History can't be saved: \(error.localizedDescription)"

@@ -40,10 +40,23 @@ extension HistoryStore {
             kept = days
             try summarise(now: now, readingDays: kept, hourlyMonths: limits.hourlyMonths, beforeSaving)
         }
+        try thinSpace(now: now, hourlyMonths: limits.hourlyMonths)
         // At most 8 MB each time, so that this never takes long.
         try database.execute("PRAGMA incremental_vacuum(2000)")
         removeOldBackup(now: now)
         return kept
+    }
+
+    /// Keeps only the last reading of each day once the hourly ones are too old.
+    private func thinSpace(now: Date, hourlyMonths: Int) throws {
+        let limit = Calendar.current.startOfDay(
+            for: Calendar.current.date(byAdding: .month, value: -hourlyMonths, to: now) ?? .distantPast)
+        try database.run("""
+            DELETE FROM free_space WHERE time < ?1 AND (drive, volume, time) NOT IN (
+                SELECT drive, volume, MAX(time) FROM free_space WHERE time < ?1
+                GROUP BY drive, volume, date(time, 'unixepoch', 'localtime'))
+            """, [.date(limit)])
+        try database.run("DELETE FROM slowdowns WHERE time < ?", [.date(limit)])
     }
 
     private func summarise(
@@ -142,7 +155,7 @@ extension HistoryStore {
     /// be changed for one drive alone.
     public func delete(drive: String?) throws {
         try database.transaction {
-            for table in ["samples", "summaries", "events", "drive_states"] {
+            for table in ["samples", "summaries", "events", "drive_states", "free_space", "slowdowns"] {
                 if let drive {
                     try database.run("DELETE FROM \(table) WHERE drive = ?", [.text(drive)])
                 } else {

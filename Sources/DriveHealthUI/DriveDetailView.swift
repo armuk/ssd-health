@@ -6,6 +6,10 @@ struct DriveDetailView: View {
     var firmware: FirmwareNotice?
     var enclosure: EnclosureStatus?
     var endurance: Endurance?
+    /// Days until a volume is full, by its permanent ID.
+    var spaceForecasts: [String: Double] = [:]
+    /// The percentage of free space below which a volume counts as nearly full.
+    @AppStorage(AlertSettings.spaceLimitKey) private var spaceLimit = 10
     @AppStorage(TemperatureUnit.key) private var unit = TemperatureUnit.celsius
 
     var body: some View {
@@ -125,11 +129,22 @@ struct DriveDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                     Bar(fraction: volume.totalBytes > 0
-                        ? 1 - Double(volume.freeBytes) / Double(volume.totalBytes) : 0, color: .blue)
+                        ? 1 - Double(volume.freeBytes) / Double(volume.totalBytes) : 0, color: isNearlyFull(volume) ? .orange : .blue)
+                }
+            }
+            ForEach(SpacePool.pools(of: drive.volumes)) { pool in
+                if let days = spaceForecasts[pool.id] {
+                    Text("\(pool.name) will be full in \(spaceLeftText(days: days)) at the recent pace.")
+                        .foregroundStyle(.secondary)
                 }
             }
         }
         .panel()
+    }
+
+    private func isNearlyFull(_ volume: Volume) -> Bool {
+        !volume.isReadOnly && volume.totalBytes > 0
+            && Double(volume.freeBytes) / Double(volume.totalBytes) * 100 < Double(spaceLimit)
     }
 
     private func healthFacts(_ health: HealthLog) -> [Fact] {
@@ -147,10 +162,19 @@ struct DriveDetailView: View {
             Fact("Time above warning temperature", formatMinutes(health.warningTemperatureMinutes)),
             Fact("Time above critical temperature", formatMinutes(health.criticalTemperatureMinutes)),
         ]
+        if drive.controller?.supportsHeatManagement == true || health.heatSlowdowns > 0 {
+            facts.append(Fact("Slowed down by heat", slowdownText(health)))
+        }
         for (number, celsius) in health.sensorsCelsius.sorted(by: { $0.key < $1.key }) {
             facts.append(Fact("Temperature sensor \(number)", unit.format(celsius)))
         }
         return facts
+    }
+
+    private func slowdownText(_ health: HealthLog) -> String {
+        guard health.heatSlowdowns > 0 else { return "Never" }
+        let times = health.heatSlowdowns == 1 ? "Once" : "\(health.heatSlowdowns.formatted()) times"
+        return "\(times), \(formatMinutes((health.heatSlowdownSeconds + 59) / 60))"
     }
 
     private var driveFacts: [Fact] {

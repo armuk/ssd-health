@@ -65,6 +65,7 @@ private struct DriveMenu: View {
     var body: some View {
         if let problem = store.watchProblem { Text(problem) }
         ForEach(store.drives) { Text($0.summary(in: unit)) }
+        ForEach(store.missing, id: \.self) { Text("\($0.model): Disconnected without being ejected") }
         Divider()
         if let version = store.updates.available {
             Button("Get Version \(version.description)…") { NSWorkspace.shared.open(AppRelease.page) }
@@ -82,6 +83,7 @@ private struct SettingsView: View {
     @AppStorage(TemperatureUnit.key) private var unit = TemperatureUnit.celsius
     @AppStorage(AlertSettings.enabledKey) private var alertsEnabled = true
     @AppStorage(AlertSettings.temperatureLimitKey) private var temperatureLimit = 0
+    @AppStorage(AlertSettings.spaceLimitKey) private var spaceLimit = 10
     @AppStorage(MenuBarLabel.showsTemperatureKey) private var showsTemperature = true
     @AppStorage(FirmwareChecker.enabledKey) private var checksFirmware = true
     @AppStorage(UpdateChecker.enabledKey) private var checksUpdates = true
@@ -101,6 +103,10 @@ private struct SettingsView: View {
                 ForEach([60, 70, 80], id: \.self) { Text(unit.format($0)).tag($0) }
             }
             .disabled(!alertsEnabled)
+            Picker("Warn when free space falls below", selection: $spaceLimit) {
+                Text("Never").tag(0)
+                ForEach([5, 10, 15, 20], id: \.self) { Text("\($0)%").tag($0) }
+            }
             Toggle("Check SANDISK for new firmware once a day", isOn: $checksFirmware)
             Toggle("Check GitHub for new versions of this app once a day", isOn: $checksUpdates)
             LabeledContent(updates.result ?? "Not checked yet") {

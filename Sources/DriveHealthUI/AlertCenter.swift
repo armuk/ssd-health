@@ -6,6 +6,9 @@ public enum AlertSettings {
     public static let enabledKey = "alertsEnabled"
     /// In Celsius. 0 means the drive's own limit.
     public static let temperatureLimitKey = "alertTemperatureLimit"
+    /// Warn below this percentage of free space. 0 means never.
+    public static let spaceLimitKey = "alertFreeSpaceLimit"
+    static let announcedSpaceKey = "announcedLowSpace"
     static let announcedKey = "announcedIssues"
     static let announcedFirmwareKey = "announcedFirmware"
     static let announcedUpdateKey = "announcedUpdate"
@@ -17,6 +20,10 @@ final class AlertCenter: NSObject, UNUserNotificationCenterDelegate {
     private let defaults: UserDefaults
     private var tracker: AlertTracker
     private var slowEnclosures: Set<UInt64> = []
+    private var space: SpaceWatch
+    /// When each drive was last reported, so that a loose cable or a hot day doesn't flood the screen.
+    private var lastDisconnect: [String: Date] = [:]
+    private var lastSlowdown: [DriveSnapshot.ID: Date] = [:]
 
     /// Notifications need an app bundle, which `swift run` and the tests don't have.
     private let center = Bundle.main.bundleURL.pathExtension == "app"
@@ -24,7 +31,9 @@ final class AlertCenter: NSObject, UNUserNotificationCenterDelegate {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        defaults.register(defaults: [AlertSettings.enabledKey: true])
+        defaults.register(defaults: [AlertSettings.enabledKey: true, AlertSettings.spaceLimitKey: 10])
+        space = SpaceWatch(
+            announced: defaults.dictionary(forKey: AlertSettings.announcedSpaceKey) as? [String: [String: Int]] ?? [:])
         let saved = defaults.dictionary(forKey: AlertSettings.announcedKey) as? [String: [String]] ?? [:]
         tracker = AlertTracker(
             announced: saved.mapValues { Set($0.compactMap(HealthIssue.init(rawValue:))) })
@@ -41,7 +50,8 @@ final class AlertCenter: NSObject, UNUserNotificationCenterDelegate {
     /// Removes what was saved about a drive by its permanent ID, or about all drives.
     func forget(_ drive: String?) {
         tracker = AlertTracker(announced: drive.map { key in tracker.announced.filter { $0.key != key } } ?? [:])
-        for key in [AlertSettings.announcedKey, AlertSettings.announcedFirmwareKey] {
+        space = SpaceWatch(announced: drive.map { key in space.announced.filter { $0.key != key } } ?? [:])
+        for key in [AlertSettings.announcedKey, AlertSettings.announcedSpaceKey, AlertSettings.announcedFirmwareKey] {
             let saved = defaults.dictionary(forKey: key) ?? [:]
             defaults.set(drive.map { name in saved.filter { $0.key != name } } ?? [:], forKey: key)
         }
@@ -94,6 +104,39 @@ final class AlertCenter: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         if slowEnclosures.insert(drive.id).inserted { send(status.warning, for: drive) }
+    }
+
+    /// Returns the warnings that are new, which belong in the history whether or not alerts are on.
+    func checkSpace(_ pools: [SpacePool], of drive: DriveSnapshot, key: String) -> [String] {
+        let before = space
+        let warnings = space.update(
+            drive: key, pools: pools, limit: defaults.integer(forKey: AlertSettings.spaceLimitKey))
+        if space != before { defaults.set(space.announced, forKey: AlertSettings.announcedSpaceKey) }
+        if defaults.bool(forKey: AlertSettings.enabledKey) { warnings.forEach { send($0, for: drive) } }
+        return warnings
+    }
+
+    /// Reports a drive that dropped out, at most once an hour. Nobody needs telling about one that was
+    /// ejected, or that came straight back when the Mac woke.
+    func announce(_ change: DisconnectTracker.Change, at time: Date) {
+        guard defaults.bool(forKey: AlertSettings.enabledKey),
+              case .dropped(let key, let model, let duringSleep, let isBack) = change, !(duringSleep && isBack)
+        else { return }
+        if let last = lastDisconnect[key], time.timeIntervalSince(last) < 3600 { return }
+        lastDisconnect[key] = time
+        send(isBack
+            ? "The drive disconnected for a moment without being ejected. Check its cable."
+            : duringSleep
+                ? "The drive disconnected while the Mac slept and hasn't come back."
+                : "The drive disconnected without being ejected. Check its cable and power.", title: model)
+    }
+
+    /// At most once a day.
+    func announceSlowdown(of drive: DriveSnapshot, at time: Date) {
+        guard defaults.bool(forKey: AlertSettings.enabledKey) else { return }
+        if let last = lastSlowdown[drive.id], time.timeIntervalSince(last) < 86_400 { return }
+        lastSlowdown[drive.id] = time
+        send("The drive slowed itself down because of heat.", for: drive)
     }
 
     private func send(_ issue: HealthIssue, for drive: DriveSnapshot, health: HealthLog) {

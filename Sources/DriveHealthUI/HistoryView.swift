@@ -25,6 +25,13 @@ enum HistoryRange: String, CaseIterable {
     }
 }
 
+/// The free space of one group of volumes over time.
+struct SpaceHistory: Identifiable {
+    let pool: SpacePool
+    let points: [SpacePoint]
+    var id: String { pool.id }
+}
+
 /// Loads the history of a drive and keeps it up to date.
 struct HistoryTab: View {
     let store: DriveStore
@@ -32,6 +39,8 @@ struct HistoryTab: View {
     @State private var range = HistoryRange.day
     @State private var points: [HistoryPoint]?
     @State private var writes: [DailyWrites] = []
+    @State private var spaces: [SpaceHistory] = []
+    @State private var slowdowns: [HeatSlowdown] = []
     @State private var export: CSVFile?
     @State private var exportName = ""
     @State private var isExporting = false
@@ -67,11 +76,16 @@ struct HistoryTab: View {
             if let problem = store.historyProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").padding([.top, .horizontal], 20)
             }
-            if let points { HistoryView(points: points, writes: writes, range: range, now: .now) }
+            if let points {
+                HistoryView(
+                    points: points, writes: writes, spaces: spaces, slowdowns: slowdowns, range: range, now: .now)
+            }
         }
         .task(id: Query(drive: drive.permanentID, range: range)) {
             while !Task.isCancelled {
                 writes = await store.writes(for: drive, range: range)
+                spaces = await store.space(for: drive, range: range)
+                slowdowns = await store.slowdowns(for: drive, range: range)
                 points = await store.points(for: drive, range: range)
                 try? await Task.sleep(for: .seconds(60))
             }
@@ -139,9 +153,12 @@ struct CSVFile: FileDocument {
 struct HistoryView: View {
     let points: [HistoryPoint]
     var writes: [DailyWrites] = []
+    var spaces: [SpaceHistory] = []
+    var slowdowns: [HeatSlowdown] = []
     let range: HistoryRange
     let now: Date
     @AppStorage(TemperatureUnit.key) private var unit = TemperatureUnit.celsius
+    @State private var pointer: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -150,25 +167,56 @@ struct HistoryView: View {
                     "No history yet", systemImage: "chart.xyaxis.line",
                     description: Text("A reading is saved every minute while SSD Health is running."))
             } else {
-                temperature
+                heatAndSpeed
                 chart("Life remaining", 0...100, [series("Life remaining") { $0.lifeRemainingPercent }]) {
                     "\(Int($0.rounded()))%"
                 }
-                written
+                .panel()
+                written.panel()
                 if range != .day, !writes.isEmpty { WritesChart(writes: writes, range: range, now: now) }
-                speed
+                ForEach(spaces) { space($0).panel() }
             }
         }
         .detailLayout()
     }
 
+    /// One above the other on the same timeline, so that a drop in speed can be matched with heat.
+    private var heatAndSpeed: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            temperature
+            speed
+            if !slowdowns.isEmpty { Text(slowdownText).foregroundStyle(.secondary) }
+        }
+        .panel()
+    }
+
+    private var slowdownText: String {
+        if slowdowns.allSatisfy(\.isCertain) { return "Red lines show when the drive slowed down because of heat." }
+        return slowdowns.contains(where: \.isCertain)
+            ? "Red lines show when the drive slowed down, or may have slowed down, because of heat. "
+                + "Logs tells them apart."
+            : "Red lines show when the drive may have slowed down because of heat."
+    }
+
+    private func space(_ space: SpaceHistory) -> some View {
+        let line = ChartSeries("Free", points: space.points.map { .init(time: $0.time, value: $0.freeBytes) })
+        let start = min(now.addingTimeInterval(-range.duration), space.points[0].time)
+        return TimeChart(
+            title: "Free space on \(space.pool.name)", series: [line], times: start...now,
+            values: 0...Double(max(space.pool.totalBytes, 1)),
+            // Free space is saved once an hour.
+            gap: Double(max(range.bucket, 3600)) * 2.5, format: formatBytes)
+    }
+
     private var temperature: some View {
         let line = series("Temperature") { unit.convert($0.averageCelsius) }
         // A day is drawn finely enough for the average to show every peak.
-        guard range != .day else { return chart("Temperature", padded([line], by: 5), [line], unit.label) }
+        guard range != .day else {
+            return chart("Temperature", padded([line], by: 5), [line], isShared: true, unit.label)
+        }
         let average = ChartSeries("Average", points: line.points)
         let highest = series("Highest", .second) { unit.convert($0.highestCelsius) }
-        return chart("Temperature", padded([average, highest], by: 5), [average, highest], unit.label)
+        return chart("Temperature", padded([average, highest], by: 5), [average, highest], isShared: true, unit.label)
     }
 
     private var written: some View {
@@ -180,7 +228,7 @@ struct HistoryView: View {
         let read = series("Read") { $0.readBytesPerSecond }
         let write = series("Write", .second) { $0.writtenBytesPerSecond }
         let peak = (read.points + write.points).map(\.value).max() ?? 0
-        return chart("Average transfer speed", 0...max(peak * 1.1, 1e6), [read, write], formatRate)
+        return chart("Average transfer speed", 0...max(peak * 1.1, 1e6), [read, write], isShared: true, formatRate)
     }
 
     private func series(
@@ -201,12 +249,14 @@ struct HistoryView: View {
 
     private func chart(
         _ title: String, _ values: ClosedRange<Double>, _ series: [ChartSeries],
-        _ format: @escaping (Double) -> String
-    ) -> some View {
+        isShared: Bool = false, _ format: @escaping (Double) -> String
+    ) -> TimeChart {
         // The first bucket can begin before the range does.
         let start = min(now.addingTimeInterval(-range.duration), points[0].time)
         return TimeChart(
             title: title, series: series, times: start...now, values: values,
-            gap: Double(range.bucket) * 2.5, format: format)
+            gap: Double(range.bucket) * 2.5, format: format,
+            marks: isShared ? slowdowns.map(\.time).filter { $0 >= start && $0 <= now } : [],
+            sharedPointer: isShared ? $pointer : nil)
     }
 }

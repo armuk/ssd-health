@@ -5,11 +5,11 @@ import Foundation
 /// `samples` holds one reading a minute. Older readings move into `summaries`, first by the hour and then
 /// by the day, so each moment is in exactly one place. `history` shows all of them in one shape.
 enum HistorySchema {
-    static let version: Int64 = 1
+    static let version: Int64 = 2
     static let hour: Int64 = 3600
     static let day: Int64 = 86_400
 
-    private static let tables = """
+    static let version1 = """
         CREATE TABLE IF NOT EXISTS samples (
             drive TEXT NOT NULL,
             time INTEGER NOT NULL,
@@ -85,24 +85,54 @@ enum HistorySchema {
         PRAGMA user_version = 1;
         """
 
+    private static let version2 = """
+        -- One row an hour for each volume.
+        CREATE TABLE free_space (
+            drive TEXT NOT NULL,
+            volume TEXT NOT NULL,
+            time INTEGER NOT NULL,
+            free INTEGER NOT NULL,
+            total INTEGER NOT NULL,
+            PRIMARY KEY (drive, volume, time)
+        ) WITHOUT ROWID;
+
+        -- The minutes in which a drive slowed down because of heat. Uncertain ones are worked out.
+        CREATE TABLE slowdowns (
+            drive TEXT NOT NULL,
+            time INTEGER NOT NULL,
+            certain INTEGER NOT NULL,
+            PRIMARY KEY (drive, time)
+        ) WITHOUT ROWID;
+
+        -- NULL until the drive is next read.
+        ALTER TABLE drive_states ADD COLUMN heat_slowdowns INTEGER;
+        ALTER TABLE drive_states ADD COLUMN heat_seconds INTEGER;
+
+        PRAGMA user_version = 2;
+        """
+
     /// Creates the tables, or converts the file of an older version after copying it to `backup`.
     static func prepare(_ database: Database, backup: URL?) throws {
         // Deleted readings are overwritten, and their space can be handed back a little at a time.
         try database.execute("PRAGMA secure_delete = ON; PRAGMA auto_vacuum = INCREMENTAL")
         let found = try database.integer("PRAGMA user_version")
         if found == version { return }
-        guard found == 0 else {
+        guard found == 0 || found == 1 else {
             throw Database.Failure(description: "The history file was made by a newer version of SSD Health")
         }
         let isOlderFile = try database.integer(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'samples'") > 0
+        let needsRebuild = isOlderFile && found == 0
         if isOlderFile, let backup {
             // A copy left by an attempt that didn't finish. The original is still complete.
             try? FileManager.default.removeItem(at: backup)
             try database.run("VACUUM INTO ?", [.text(backup.path)])
         }
-        try database.transaction { try database.execute(tables) }
+        try database.transaction {
+            if found == 0 { try database.execute(version1) }
+            try database.execute(version2)
+        }
         // An existing file only starts handing back space after it is rebuilt. Without that it still works.
-        if isOlderFile { try? database.execute("VACUUM") }
+        if needsRebuild { try? database.execute("VACUUM") }
     }
 }

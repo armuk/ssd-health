@@ -26,6 +26,7 @@ public struct HistorySettings: View {
             }
             if let problem { Text(problem).foregroundStyle(.secondary) }
             Text("Every reading is kept for 31 days, then hourly summaries for 13 months. "
+                + "Free space is saved every hour and also kept for 13 months, then once a day. "
                 + "Daily summaries and events are kept until you delete them.").foregroundStyle(.secondary)
         }
         .task { await load() }

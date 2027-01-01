@@ -5,11 +5,12 @@ public struct HistoryEvent: Equatable, Identifiable, Sendable {
     /// The raw values are saved, so don't rename them.
     public enum Kind: String, Sendable {
         case issue, cleared, mediaErrors, unsafeShutdowns, errorEntries, life, spare, firmware, enclosure
+        case dropped, removed, returned, space, heat, likelyHeat
     }
 
     public let id: Int64
     public let kind: Kind
-    /// The issue for `issue` and `cleared`, and the whole message for `enclosure`.
+    /// The issue for `issue` and `cleared`, and the whole message for `enclosure` and `space`.
     let detail: String
     let before: String
     let after: String
@@ -28,8 +29,25 @@ public struct HistoryEvent: Equatable, Identifiable, Sendable {
         case .life: "Life remaining fell from \(before)% to \(after)%."
         case .spare: "Spare storage fell from \(before)% to \(after)%."
         case .firmware: "Firmware changed from \(before) to \(after)."
-        case .enclosure: detail
+        case .enclosure, .space: detail
+        case .dropped:
+            detail == "asleep"
+                ? "Disconnected without being ejected while the Mac slept or was waking."
+                : "Disconnected without being ejected."
+        case .removed: "Disconnected after being ejected."
+        case .returned:
+            "Came back after \(Self.duration(after))."
+                + (detail == "lostPower" ? " The drive counted an unsafe shutdown." : "")
+        case .heat: "Slowed itself down because of heat. Its count rose from \(before) to \(after)."
+        case .likelyHeat: "May have slowed down because of heat."
         }
+    }
+
+    private static func duration(_ seconds: String) -> String {
+        let seconds = Int(seconds) ?? 0
+        guard seconds >= 60 else { return "less than a minute" }
+        return Duration.seconds(seconds).formatted(
+            .units(allowed: [.days, .hours, .minutes], width: .wide, maximumUnitCount: 1))
     }
 
     private var issueMessage: String { HealthIssue(rawValue: detail)?.message ?? detail }
@@ -52,6 +70,9 @@ struct DriveState: Equatable {
     var spare: Int
     var firmware: String
     var issues: Set<HealthIssue>
+    /// Nil when they were saved by a version that didn't read them.
+    var heatSlowdowns: UInt64?
+    var heatSeconds: UInt64?
 
     /// `previous` lets a hot drive cool a little before it stops counting as hot, as alerts do.
     init(
@@ -62,6 +83,8 @@ struct DriveState: Equatable {
         errorEntries = health.errorLogEntries
         life = health.lifeRemainingPercent
         spare = health.availableSparePercent
+        heatSlowdowns = health.heatSlowdowns
+        heatSeconds = health.heatSlowdownSeconds
         firmware = controller?.firmware ?? previous?.firmware ?? ""
         var tracker = AlertTracker(announced: previous.map { ["": $0.issues] } ?? [:])
         _ = tracker.update(
@@ -77,6 +100,8 @@ struct DriveState: Equatable {
         spare = Int(row.integer(4))
         firmware = row.text(5)
         issues = Set(row.text(6).split(separator: ",").compactMap { HealthIssue(rawValue: String($0)) })
+        heatSlowdowns = row.isNull(7) ? nil : UInt64(clamping: row.integer(7))
+        heatSeconds = row.isNull(8) ? nil : UInt64(clamping: row.integer(8))
     }
 
     var values: [Database.Value] {
@@ -84,7 +109,15 @@ struct DriveState: Equatable {
             .integer(Int64(clamping: mediaErrors)), .integer(Int64(clamping: unsafeShutdowns)),
             .integer(Int64(clamping: errorEntries)), .integer(Int64(life)), .integer(Int64(spare)),
             .text(firmware), .text(issues.map(\.rawValue).sorted().joined(separator: ",")),
+            heatSlowdowns.map { .integer(Int64(clamping: $0)) } ?? .null,
+            heatSeconds.map { .integer(Int64(clamping: $0)) } ?? .null,
         ]
+    }
+
+    /// Whether the drive spent time slowed down by heat since `old`.
+    func slowedDown(since old: DriveState?) -> Bool {
+        guard let old, let count = old.heatSlowdowns, let seconds = old.heatSeconds else { return false }
+        return (heatSlowdowns ?? 0) > count || (heatSeconds ?? 0) > seconds
     }
 
     /// What changed since `old`. A drive seen for the first time only reports the issues it has.
@@ -104,6 +137,9 @@ struct DriveState: Equatable {
         rise(.mediaErrors, \.mediaErrors)
         rise(.unsafeShutdowns, \.unsafeShutdowns)
         rise(.errorEntries, \.errorEntries)
+        if let before = old.heatSlowdowns, let after = heatSlowdowns, after > before {
+            changes.append(DriveChange(kind: .heat, before: "\(before)", after: "\(after)"))
+        }
         if life < old.life { changes.append(DriveChange(kind: .life, before: "\(old.life)", after: "\(life)")) }
         if spare < old.spare { changes.append(DriveChange(kind: .spare, before: "\(old.spare)", after: "\(spare)")) }
         if firmware != old.firmware, !old.firmware.isEmpty {
@@ -114,24 +150,30 @@ struct DriveState: Equatable {
 }
 
 extension HistoryStore {
-    /// Compares a reading with the one before and saves what changed.
+    /// Compares a reading with the one before and saves what changed. Returns whether the drive has just
+    /// slowed itself down because of heat.
+    @discardableResult
     public func recordChanges(
         drive: String, health: HealthLog, controller: ControllerInfo?, temperatureLimit: Int?, at time: Date
-    ) throws {
+    ) throws -> Bool {
         var old: DriveState?
         try database.query("""
-            SELECT media_errors, unsafe_shutdowns, error_entries, life, spare, firmware, issues
+            SELECT media_errors, unsafe_shutdowns, error_entries, life, spare, firmware, issues,
+                   heat_slowdowns, heat_seconds
             FROM drive_states WHERE drive = ?
             """, [.text(drive)]) { old = DriveState(row: $0) }
         let new = DriveState(
             health: health, controller: controller, temperatureLimit: temperatureLimit, previous: old)
-        guard new != old else { return }
+        guard new != old else { return false }
+        let isSlow = try new.slowedDown(since: old) && wasReadJustBefore(time, drive: drive)
         try database.transaction {
             for change in new.changes(since: old) { try save(change, drive: drive, at: time) }
             try database.run(
-                "INSERT OR REPLACE INTO drive_states VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO drive_states VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [.text(drive)] + new.values)
+            if isSlow { try addSlowdown(drive: drive, at: time, isCertain: true) }
         }
+        return isSlow
     }
 
     public func recordSlowEnclosure(_ message: String, drive: String, at time: Date) throws {
@@ -140,7 +182,7 @@ extension HistoryStore {
 
     /// An event that repeats within a day of its first time is counted rather than saved again, so a
     /// faulty drive can't fill the file.
-    private func save(_ change: DriveChange, drive: String, at time: Date) throws {
+    func save(_ change: DriveChange, drive: String, at time: Date) throws {
         var repeated: Int64?
         // Going back and forth between two firmware versions is worth seeing as it happened.
         let sameValues = change.kind == .firmware ? "AND before = ?5 AND after = ?6" : ""

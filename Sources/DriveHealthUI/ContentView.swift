@@ -20,7 +20,14 @@ public struct ContentView: View {
 
     public var body: some View {
         NavigationSplitView {
-            List(store.drives, selection: $selection) { DriveRow(drive: $0) }
+            List(selection: $selection) {
+                ForEach(store.drives) { DriveRow(drive: $0) }
+                if !store.missing.isEmpty {
+                    Section("Disconnected") {
+                        ForEach(store.missing, id: \.self) { MissingRow(drive: $0) }
+                    }
+                }
+            }
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250)
         } detail: {
             if let drive = selectedDrive {
@@ -62,11 +69,31 @@ public struct ContentView: View {
         case .overview:
             DriveDetailView(
                 drive: drive, firmware: store.firmware.notice(for: drive),
-                enclosure: store.enclosures[drive.id], endurance: store.endurance[drive.id])
+                enclosure: store.enclosures[drive.id], endurance: store.endurance[drive.id],
+                spaceForecasts: store.spaceForecasts)
         case .performance: PerformanceView(points: store.activity[drive.id] ?? [], now: .now)
         case .history: HistoryTab(store: store, drive: drive)
         case .logs: LogsTab(store: store, drive: drive)
         }
+    }
+}
+
+/// A drive that dropped out without being ejected.
+struct MissingRow: View {
+    let drive: DisconnectTracker.Missing
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(drive.model).lineLimit(1)
+                Text("Not ejected, gone since \(drive.since.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: "externaldrive.badge.exclamationmark").foregroundStyle(.orange)
+        }
+        .padding(.vertical, 4)
+        .selectionDisabled()
     }
 }
 

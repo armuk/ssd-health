@@ -7,19 +7,33 @@ public struct Volume: Equatable, Identifiable, Sendable {
     public let fileSystem: String
     public let totalBytes: Int64
     public let freeBytes: Int64
+    /// Where it is mounted.
+    public let path: String
+    /// Stays the same when the volume is mounted again.
+    public let uuid: String?
+    /// The APFS container it shares its space with, such as "disk5".
+    public let container: String?
+    public let isReadOnly: Bool
 
-    public init(id: String, name: String, fileSystem: String, totalBytes: Int64, freeBytes: Int64) {
+    public init(
+        id: String, name: String, fileSystem: String, totalBytes: Int64, freeBytes: Int64,
+        path: String = "", uuid: String? = nil, container: String? = nil, isReadOnly: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.fileSystem = fileSystem
         self.totalBytes = totalBytes
         self.freeBytes = freeBytes
+        self.path = path
+        self.uuid = uuid
+        self.container = container
+        self.isReadOnly = isReadOnly
     }
 
     static func mounted() -> [Volume] {
         let keys: Set<URLResourceKey> = [
             .volumeLocalizedNameKey, .volumeLocalizedFormatDescriptionKey, .volumeTotalCapacityKey,
-            .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeUUIDStringKey,
         ]
         let urls = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: Array(keys), options: .skipHiddenVolumes) ?? []
@@ -29,18 +43,25 @@ public struct Volume: Equatable, Identifiable, Sendable {
                   let values = try? url.resourceValues(forKeys: keys),
                   let total = values.volumeTotalCapacity
             else { return nil }
-            let device = withUnsafeBytes(of: info.f_mntfromname) {
-                String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+            func text<T>(_ field: T) -> String {
+                withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
             }
+            let device = text(info.f_mntfromname)
             guard device.hasPrefix("/dev/") else { return nil }
+            let id = String(device.dropFirst("/dev/".count))
             // The "important usage" figure is the one Finder shows. It is 0 when unsupported.
             let finderFree = values.volumeAvailableCapacityForImportantUsage ?? 0
             return Volume(
-                id: String(device.dropFirst("/dev/".count)),
+                id: id,
                 name: values.volumeLocalizedName ?? url.lastPathComponent,
                 fileSystem: values.volumeLocalizedFormatDescription ?? "Unknown format",
                 totalBytes: Int64(total),
-                freeBytes: finderFree > 0 ? finderFree : Int64(values.volumeAvailableCapacity ?? 0))
+                freeBytes: finderFree > 0 ? finderFree : Int64(values.volumeAvailableCapacity ?? 0),
+                path: url.path, uuid: values.volumeUUIDString,
+                container: text(info.f_fstypename) == "apfs"
+                    ? id.prefixMatch(of: #/disk\d+/#).map { String($0.output) } : nil,
+                // The startup volume is locked, but the space it shows is shared with everything else.
+                isReadOnly: info.f_flags & UInt32(MNT_RDONLY) != 0 && url.path != "/")
         }
     }
 }

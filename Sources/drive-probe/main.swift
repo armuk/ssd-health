@@ -30,6 +30,7 @@ func report(_ health: HealthLog) {
     }
     row("Time above warning temp", "\(health.warningTemperatureMinutes) min")
     row("Time above critical temp", "\(health.criticalTemperatureMinutes) min")
+    row("Slowed down by heat", "\(health.heatSlowdowns) times, \(health.heatSlowdownSeconds) s in total")
     row("Total read", size(health.bytesRead))
     row("Total written", size(health.bytesWritten))
     row("Read / write commands", "\(health.hostReadCommands) / \(health.hostWriteCommands)")
@@ -50,6 +51,7 @@ func report(_ controller: ControllerInfo) {
     row("Warning / critical temp", [
         controller.warningTemperatureCelsius, controller.criticalTemperatureCelsius,
     ].map { $0.map { "\($0) °C" } ?? "not reported" }.joined(separator: " / "))
+    row("Heat management", controller.supportsHeatManagement ? "yes" : "no")
     row("TRIM supported", controller.supportsTrim ? "yes" : "no")
     row("Self-test supported", controller.supportsSelfTest.map { $0 ? "yes" : "no" } ?? "not reported")
     row("Optional admin commands", String(format: "0x%04x", controller.optionalAdminCommands))

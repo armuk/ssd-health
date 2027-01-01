@@ -57,12 +57,18 @@ struct TimeChart: View {
     /// The longest time between two points that still belong to one line.
     let gap: TimeInterval
     let format: (Double) -> String
+    /// Moments to point out, such as when the drive was slowed by heat.
+    var marks: [Date] = []
+    /// Lets several charts follow one pointer.
+    var sharedPointer: Binding<Date?>?
 
     @Environment(\.colorScheme) private var scheme
-    @State private var pointer: Date?
+    @State private var ownPointer: Date?
+
+    private var pointer: Binding<Date?> { sharedPointer ?? $ownPointer }
 
     private var focus: Date? {
-        pointer.flatMap { series.first?.nearest(to: $0)?.time }
+        pointer.wrappedValue.flatMap { series.first?.nearest(to: $0)?.time }
     }
 
     var body: some View {
@@ -78,7 +84,6 @@ struct TimeChart: View {
             }
             chart.frame(height: 150)
         }
-        .panel()
     }
 
     private var showsDates: Bool {
@@ -100,6 +105,10 @@ struct TimeChart: View {
 
     private var chart: some View {
         Chart {
+            ForEach(marks, id: \.self) { mark in
+                RuleMark(x: .value("Time", mark))
+                    .foregroundStyle(.red.opacity(0.35)).lineStyle(StrokeStyle(lineWidth: 3))
+            }
             ForEach(series) { series in
                 ForEach(Array(series.segments(gap: gap).enumerated()), id: \.offset) { index, segment in
                     ForEach(segment, id: \.time) { point in
@@ -136,10 +145,13 @@ struct TimeChart: View {
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { mark in
                 AxisGridLine()
-                AxisValueLabel { mark.as(Double.self).map { Text(format($0)) } }
+                AxisValueLabel {
+                    // One width for all, so that charts above each other line up.
+                    mark.as(Double.self).map { Text(format($0)).frame(width: 66, alignment: .trailing) }
+                }
             }
         }
-        .trackingPointer($pointer)
+        .trackingPointer(pointer)
     }
 }
 
